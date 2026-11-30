@@ -38,8 +38,7 @@ def test_cli_selects_hybrid_layout_and_rejects_unsupported_modes(tmp_path):
     assert enabled.runtime_config.chip_runtime == "host_build_graph"
     kv, recurrent = enabled.runtime_config.kv_cache_groups
     assert (len(kv.layer_indices), len(recurrent.layer_indices)) == (6, 18)
-    assert not enabled.enable_prefix_cache
-    assert recurrent.num_blocks == 3
+    assert recurrent.sliding_window == 16
     disabled = build_serving_engine_config(build_parser().parse_args([*args, "--no-enable-prefix-caching"]))
     assert disabled.runtime_config.kv_cache_groups[1].num_blocks == 3
     for flags in (["--tp", "2", "--devices", "0,1"], ["--kv-cache-dtype", "float16"],

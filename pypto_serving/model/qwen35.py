@@ -19,7 +19,7 @@ from pypto_serving.config.types import DecodeResult, KVCacheGroupSpec, KVCacheSp
 from pypto_serving.model.common.executor.executor import ModelExecutor
 
 
-def configure_runtime(runtime):
+def configure_runtime(runtime, *, chunked, share_prefix):
     page = runtime.page_size
     batch = runtime.max_batch_size
     context = runtime.max_seq_len
@@ -31,17 +31,22 @@ def configure_runtime(runtime):
     if not 0 < runtime.npu_memory_utilization <= 1:
         raise ValueError("Expected NPU memory utilization in (0, 1]")
     blocks = (context + page - 1) // page
+    chunk = min(page if chunked and share_prefix else context, runtime.max_num_batched_tokens)
+    # Keep the preceding checkpoint addressable throughout each prefill dispatch.
+    ring = min(blocks, 2 + (chunk - 1 + page - 1) // page)
+    state_span = page if share_prefix else context
+    state_slots = batch * (ring + 2) if share_prefix else batch
     attention = tuple(range(3, 24, 4))
     recurrent = tuple(i for i in range(24) if i not in attention)
     groups = (
         KVCacheGroupSpec("attention", attention, KVCacheSpec(page, page * 12288),
                          blocks, num_blocks=batch * blocks, max_requests_per_partition=batch),
-        KVCacheGroupSpec("recurrent", recurrent, KVCacheSpec(context, 18 * (4 * 6144 * 2 + 2048 * 128 * 4), context),
-                         1, num_blocks=batch, sliding_window=context,
+        KVCacheGroupSpec("recurrent", recurrent, KVCacheSpec(state_span, 18 * (4 * 6144 * 2 + 2048 * 128 * 4), state_span),
+                         ring if share_prefix else 1, num_blocks=state_slots, sliding_window=state_span,
                          max_requests_per_partition=batch),
     )
     return replace(runtime, chip_runtime="host_build_graph", kv_cache_groups=groups,
-                   max_prefill_tokens_per_request=min(context, runtime.max_num_batched_tokens))
+                   max_prefill_tokens_per_request=chunk)
 
 
 def _model_class():
@@ -73,11 +78,12 @@ class Qwen35Executor(ModelExecutor):
     def register_model(self, model_id, record):
         runtime = record.runtime
         self.sizes = {g.name: g.num_blocks for g in runtime.kv_cache_groups}
+        self.state_span = runtime.kv_cache_groups[1].spec.token_capacity
         self.bound_pages = {}
         self.model = _model_class()(
             record.runtime_model.extra["model_dir"], runtime.max_seq_len, self.device,
             slots=self.sizes["recurrent"], num_pages=self.sizes["attention"],
-            page_size=runtime.page_size,
+            page_size=runtime.page_size, forkable=self.state_span < runtime.max_seq_len,
             memory_utilization=runtime.npu_memory_utilization,
         )
         self.model.table.zero_()
@@ -98,9 +104,15 @@ class Qwen35Executor(ModelExecutor):
 
     def _bind(self, groups, position):
         model = self.model
-        owner = groups["recurrent"][0]
-        if position == 0:
-            model.clear(*model.caches[:2], owner)
+        logical, offset = divmod(position, self.state_span)
+        states = groups["recurrent"]
+        owner = states[logical % len(states)]
+        if offset == 0:
+            if position:
+                previous = states[(logical - 1) % len(states)]
+                model.fork(*model.caches[:2], previous, owner)
+            else:
+                model.clear(*model.caches[:2], owner)
         pages = groups["attention"]
         if self.bound_pages.get(owner) != pages:
             model.table[owner, :len(pages)] = torch.as_tensor(pages, dtype=torch.int32)
@@ -121,12 +133,19 @@ class Qwen35Executor(ModelExecutor):
                 offset = batch.chunk_offsets[i]
                 pos = batch.chunk_starts[i]
                 end = batch.seq_lens[i]
-                owner = self._bind(groups, pos)
-                terminal = end == batch.prompt_lens[i]
-                tokens = batch.token_ids[offset:offset + end - pos].tolist()
-                chunks.append((tokens, pos, owner, terminal))
-                if terminal:
-                    selected.append(i)
+                while pos < end:
+                    owner = self._bind(groups, pos)
+                    length = min(end - pos, self.state_span - pos % self.state_span)
+                    tokens = batch.token_ids[offset:offset + length].tolist()
+                    if pos + length == end:
+                        terminal = end == batch.prompt_lens[i]
+                        chunks.append((tokens, pos, owner, terminal))
+                        if terminal:
+                            selected.append(i)
+                    else:
+                        self.model.extend_slot(tokens, pos, owner, emit_last=False)
+                    pos += length
+                    offset += length
             result = self.model.prefill_packed(chunks, greedy=greedy)
             if selected:
                 if greedy:

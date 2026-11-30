@@ -353,7 +353,7 @@ def build_serving_engine_config(args: argparse.Namespace) -> EngineConfig:
     worker_device_ids = first_group if parallel_config.num_replicas == 1 else ()
     # DSpark rebuilds its private drafter context from a prefilled suffix.
     # Arbitrary-depth MTP still lacks a grouped prefix-cache contract.
-    enable_prefix_cache = args.enable_prefix_caching and model_family != "qwen35_08b"
+    enable_prefix_cache = args.enable_prefix_caching
     if model_family == "deepseek_v4" and (
         num_speculative_tokens > 1 and model_variant != "dspark"
     ):
@@ -590,7 +590,7 @@ def _build_runtime_config(
             raise ValueError("Qwen3.5-0.8B requires TP=1 on a2a3")
         if args.max_model_len > config_data["text_config"]["max_position_embeddings"]:
             raise ValueError("Qwen3.5 context exceeds checkpoint position capacity")
-        return configure_runtime(runtime)
+        return configure_runtime(runtime, chunked=args.enable_chunked_prefill, share_prefix=args.enable_prefix_caching)
     if model_family == "glm53":
         from pypto_serving.model.glm53.kernel_api import build_glm53_runtime_config
 
