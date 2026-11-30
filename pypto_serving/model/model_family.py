@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Literal
 
 
-ModelFamily = Literal["deepseek_v41", "deepseek_v4", "glm53", "qwen"]
+ModelFamily = Literal["deepseek_v41", "deepseek_v4", "glm53", "qwen", "qwen35_08b"]
 
 
 def read_model_config(model_dir: str | Path) -> dict[str, object]:
@@ -65,4 +65,10 @@ def detect_model_family(config_data: dict[str, object]) -> ModelFamily:
         return "deepseek_v41"
     if is_glm53_config(config_data):
         return "glm53"
-    return "deepseek_v4" if is_deepseek_v4_config(config_data) else "qwen"
+    if is_deepseek_v4_config(config_data):
+        return "deepseek_v4"
+    text = config_data.get("text_config")
+    if config_data.get("model_type") == "qwen3_5" and isinstance(text, dict):
+        if text.get("hidden_size") == 1024 and text.get("num_hidden_layers") == 24:
+            return "qwen35_08b"
+    return "qwen"

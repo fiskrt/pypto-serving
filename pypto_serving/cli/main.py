@@ -583,6 +583,14 @@ def _build_runtime_config(
         ring_task_window=args.ring_task_window,
         ring_heap=args.ring_heap,
     )
+    if model_family == "qwen35_08b":
+        from pypto_serving.model.qwen35 import configure_runtime
+
+        if args.tensor_parallel_size != 1 or args.platform != "a2a3":
+            raise ValueError("Qwen3.5-0.8B requires TP=1 on a2a3")
+        if args.max_model_len > config_data["text_config"]["max_position_embeddings"]:
+            raise ValueError("Qwen3.5 context exceeds checkpoint position capacity")
+        return configure_runtime(runtime, chunked=args.enable_chunked_prefill, share_prefix=args.enable_prefix_caching)
     if model_family == "glm53":
         from pypto_serving.model.glm53.kernel_api import build_glm53_runtime_config
 
@@ -779,6 +787,8 @@ def _warn_deprecated_serving_profile_env(args: argparse.Namespace) -> None:
 
 def _executor_cls_for_model_family(model_family: str, *, variant: str = "") -> str:
     """Map model family metadata to the worker executor class id."""
+    if model_family == "qwen35_08b":
+        return "PyptoQwen35SmallExecutor"
     if model_family == "deepseek_v41":
         return "PyptoDeepSeekV41Executor"
     if model_family == "glm53":

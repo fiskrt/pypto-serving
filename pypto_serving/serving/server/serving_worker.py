@@ -253,6 +253,9 @@ class WorkerProcess:
             from pypto_serving.model.deepseek_v41.npu_executor import DeepSeekV41PyptoExecutor
 
             return DeepSeekV41PyptoExecutor
+        if self.config.executor_cls == "PyptoQwen35SmallExecutor":
+            from pypto_serving.model.qwen35 import Qwen35Executor
+            return Qwen35Executor
         if self.config.executor_cls == "PyptoQwen14BExecutor":
             from pypto_serving.model.qwen.npu_executor import Qwen314BPyptoExecutor
 
