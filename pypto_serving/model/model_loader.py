@@ -24,7 +24,7 @@ from pypto_serving.config.types import (
     RuntimeModel,
 )
 
-from .model_family import is_deepseek_v4_config, is_deepseek_v41_config, is_glm53_config, read_model_config
+from .model_family import detect_model_family, is_deepseek_v4_config, is_deepseek_v41_config, is_glm53_config, read_model_config
 from .tokenizer import TokenizerAdapter, load_tokenizer
 
 
@@ -253,6 +253,22 @@ class HuggingFaceDirectoryLoader(SafetensorsDirectoryLoader):
         trust_remote_code = bool(request.loader_options.get("trust_remote_code", False))
         tokenizer = load_tokenizer(model_path, trust_remote_code=trust_remote_code)
         config_data = json.loads(config_path.read_text())
+        if detect_model_family(config_data) == "qwen35_08b":
+            from dataclasses import replace
+
+            text = config_data["text_config"]
+            if config_data.get("quantization_config") or text.get("quantization_config") or text["dtype"] != "bfloat16":
+                raise ValueError("Qwen3.5-0.8B serving requires the original BF16 checkpoint")
+            config = replace(
+                _build_model_config(request.model_id, text, tokenizer),
+                head_dim=int(text["head_dim"]), rope_theta=float(text["rope_parameters"]["rope_theta"]),
+                torch_dtype=text["dtype"],
+            )
+            runtime = request.runtime_config or RuntimeConfig()
+            # The compiled program owns all weights, including its tied embedding.
+            empty = torch.empty(0)
+            model = RuntimeModel(config, runtime, empty, empty, empty, {"model_dir": str(model_path)})
+            return LoadedModel(request.model_id, str(model_path), config, tokenizer, [], model)
         config = _build_model_config(request.model_id, config_data, tokenizer)
         runtime = request.runtime_config or RuntimeConfig(max_seq_len=config.max_position_embeddings)
         layer_specs = _build_layer_specs(config)
